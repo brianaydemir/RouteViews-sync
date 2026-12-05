@@ -1,0 +1,54 @@
+---
+version: 2
+
+updates:
+  # Update the hash-pinned base image in Dockerfile.
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      docker:
+        applies-to: version-updates
+        patterns: ["*"]
+
+  # Update the hash-pinned actions in .github/workflows.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        applies-to: version-updates
+        patterns: ["*"]
+
+  # Update the hash-pinned hooks in .pre-commit-config.yaml.
+  - package-ecosystem: "pre-commit"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      pre-commit:
+        applies-to: version-updates
+        patterns: ["*"]
+
+  # Update the hash-pinned packages in uv.lock and the specifier
+  # for pre-commit in pyproject.toml.
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      uv:
+        applies-to: version-updates
+        patterns: ["*"]
+    # This strategy keeps the specifier in the form ~=X.Y.Z.
+    versioning-strategy: "increase"

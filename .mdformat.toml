@@ -1,0 +1,10 @@
+# mdformat: https://mdformat.rtfd.io
+
+# Preserve line breaks.
+wrap = "keep"
+
+# Number ordered lists consecutively for readability.
+number = true
+
+# Standardize on UNIX line endings.
+end_of_line = "lf"

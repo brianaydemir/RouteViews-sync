@@ -1,0 +1,14 @@
+# Editor backup and undo files
+*~
+
+# Vim swap files
+.sw[po]
+.*.sw[po]
+
+# Emacs lock and auto-save files
+.\#*
+\#*\#
+
+# macOS artifacts
+._*
+.DS_Store

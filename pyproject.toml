@@ -1,0 +1,17 @@
+# Project configuration: https://packaging.python.org
+
+[project]
+# uv requires `name` and `version`.
+name = "RouteViews-sync"
+version = "0.0.0"
+requires-python = ">=3.14"
+
+[dependency-groups]
+# uv reads this table and installs the `dev` group by default.
+dev = [
+    "pre-commit~=4.7.0",
+]
+
+[tool.uv]
+# uv ignores releases newer than this interval.
+exclude-newer = "7 days"
