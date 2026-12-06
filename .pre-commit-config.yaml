@@ -48,7 +48,7 @@ repos:
           - mdformat-gfm==1.0.0
           - mdformat-gfm-alerts==2.1.0
   - repo: https://github.com/crate-ci/typos
-    rev: 7f9d0819ca1c008ade73f4b41fa9d258d48f605b  # frozen: v1.51.1
+    rev: 276087d9a4f06398b3e04825487805e2d7375888  # frozen: v1.52.2
     hooks:
       - id: typos
         # These args omit --write-changes, so the hook reports typos
