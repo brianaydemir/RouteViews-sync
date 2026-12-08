@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Self-contained tool for copying and checking RouteViews BGP data.
+# Copies BGP data from the RouteViews archive to a local directory
+# and checks it for gaps.
 # Requires bash 4.4+, curl, jq, and rsync 3.2.4+.
 
 set -eu
@@ -27,7 +28,11 @@ done
 # ----------------------------------------------------------------------
 # Configuration
 # ----------------------------------------------------------------------
+# The RouteViews archive, as an rsync module.
 SOURCE_HOST="archive2.routeviews.org::routeviews"
+
+# The RouteViews API endpoint that lists the collectors and the times
+# of each one's oldest and latest dumps.
 API_URL="https://api.routeviews.org/guest/meta/collectors"
 
 # The local directory that the copy and mirror commands write to,
@@ -46,21 +51,25 @@ DEST_UID="${DEST_UID:-$(id -u)}"
 DEST_GID="${DEST_GID:-$(id -g)}"
 
 # The window of calendar months that the copy and check commands cover,
-# counted back from the current month, where 0 is the current month.
+# counted back from month 0, the current month in UTC. By default,
+# the window holds the previous and current months.
 # LOOKBACK_MONTHS selects the oldest month, and LOOKBACK_END_MONTHS
 # selects the newest. For example, to copy 6 through 3 months ago:
 #   LOOKBACK_MONTHS=6 LOOKBACK_END_MONTHS=3 routeviews.sh copy ribs
 LOOKBACK_MONTHS="${LOOKBACK_MONTHS:-1}"
 LOOKBACK_END_MONTHS="${LOOKBACK_END_MONTHS:-0}"
 
-# Extra options for every rsync transfer, separated by whitespace.
-# An option cannot contain whitespace. Only rsync writes to DEST_BASE,
-# so with --dry-run, the script changes nothing. For example:
-#   RSYNC_OPTS="--dry-run" routeviews.sh copy ribs
-RSYNC_OPTS="${RSYNC_OPTS:-}"
+# Extra options that the copy and mirror commands pass to rsync.
+# The script splits the value on whitespace, so an option cannot contain
+# whitespace, even in quotes. If RSYNC_OPTS is unset, it defaults
+# to --dry-run. Any value, even an empty one, replaces the default.
+# To preview a transfer with other options, include --dry-run
+# among them. For example, to copy files:
+#   RSYNC_OPTS="" routeviews.sh copy ribs
+RSYNC_OPTS="${RSYNC_OPTS-"--dry-run"}"
 
-# The list command labels a collector as inactive if its latest dump
-# is older than this many days.
+# The list command labels a collector as inactive when its latest dump
+# is more than this many days old or it has no dump.
 CUTOFF_DAYS=60
 
 # Hard-coded names of collectors to exclude from every command.
@@ -291,7 +300,7 @@ resolve_collectors() {
     done
 
     # %q prints an empty name as ''.
-    printf 'ERROR: unknown or excluded collector: %q\n' "$requested" >&2
+    printf 'ERROR: not a collector that this command acts on: %q\n' "$requested" >&2
     exit 1
 }
 
@@ -355,7 +364,7 @@ require_owner() {
 require_dest_base() {
     if [ -z "$DEST_BASE" ]; then
         echo "ERROR: DEST_BASE is empty or unset" >&2
-        echo "       Set it in the environment to the local data directory" >&2
+        echo "       Set it in the environment to the local directory" >&2
         exit 1
     fi
     if [ ! -d "$DEST_BASE" ]; then
@@ -378,10 +387,10 @@ require_dest_base() {
 #   -rlpt: acts as -a without -D, -g, and -o. Leaving out -D stops rsync
 #   from creating device files and special files that the server lists.
 #   --chown: sets the ownership of every file and directory that rsync
-#   syncs, whether or not its contents changed.
+#   syncs, even if it is already up to date.
 #   --chmod: with -p, replaces the server's modes. Every directory
 #   that rsync syncs gets mode 0755, and every file gets 0644,
-#   whether or not its contents changed.
+#   even if it is already up to date.
 #   --safe-links: skips every symlink that points
 #   outside the synced tree, including every absolute symlink.
 #   --contimeout, --timeout: limit how long rsync waits for the server.
@@ -482,7 +491,7 @@ cmd_copy() {
         month_filters=()
         for month in "${months[@]}"; do
             # The loop skips any month before this collector's oldest dump
-            # or after its latest one.
+            # in the category or after its latest one.
             [[ "$month" < "${collector_start[$collector]}" ]] && continue
             [[ "$month" > "${collector_end[$collector]}" ]] && continue
 
@@ -500,9 +509,7 @@ cmd_copy() {
         # The source is the collector's directory, and the filter rules
         # select each month's subdirectory. When the server lacks
         # a month or its subdirectory, the rules select nothing for it,
-        # and rsync succeeds. If a source path named
-        # a month's subdirectory, rsync would fail when the server lacks
-        # the month, even with --ignore-missing-args.
+        # and rsync succeeds.
         #
         # rsync also syncs each month directory, the bgpdata directory,
         # and the collector's directory, and sets their ownership
@@ -528,9 +535,10 @@ cmd_copy() {
 
 # ----------------------------------------------------------------------
 # cmd_mirror [collector]
-#   Syncs the whole directory of every discovered collector,
-#   active or inactive, or of one named collector, with one rsync
-#   per collector. Ignores LOOKBACK_MONTHS and LOOKBACK_END_MONTHS.
+#   Copies the whole directory of every discovered collector,
+#   active or inactive, or of one named collector, with every month
+#   of data. Ignores LOOKBACK_MONTHS and LOOKBACK_END_MONTHS.
+#   Runs one rsync per collector.
 #
 #   With --delete in RSYNC_OPTS, rsync also deletes each local file
 #   and directory that the server lacks. It spares hidden ones,
@@ -567,9 +575,12 @@ cmd_mirror() {
 
 # ----------------------------------------------------------------------
 # cmd_check <category> [collector]
-#   Checks the local copy of one category, "ribs" or "updates",
+#   Reports gaps in the local copy of one category, "ribs" or "updates",
 #   for each month in the window, from every discovered collector
-#   or from one named collector.
+#   or from one named collector. Exits non-zero if a past month
+#   is missing or empty. Warns, without failing, if the current month
+#   is missing or has no recent file. A file is recent if it is newer
+#   than 24 hours before the collector's latest dump in the category.
 # ----------------------------------------------------------------------
 cmd_check() {
     local category="$1"
@@ -592,7 +603,7 @@ cmd_check() {
     for month in "${months[@]}"; do
         for collector in "${target_collectors[@]}"; do
             # The loop skips any month before this collector's oldest dump
-            # or after its latest one.
+            # in the category or after its latest one.
             [[ "$month" < "${collector_start[$collector]}" ]] && continue
             [[ "$month" > "${collector_end[$collector]}" ]] && continue
 
@@ -646,8 +657,8 @@ usage() {
 Usage:
   routeviews.sh list                              List collectors, labeling inactive ones
   routeviews.sh copy  <ribs|updates> [collector]  Copy one category
-  routeviews.sh check <ribs|updates> [collector]  Check one category
-  routeviews.sh mirror [collector]                Sync whole collector directories
+  routeviews.sh check <ribs|updates> [collector]  Report gaps in the local copy of one category
+  routeviews.sh mirror [collector]                Copy whole collector directories
 
 The copy and check commands require a category:
   ribs     RIB dumps in RIBS/: full routing-table snapshots, every 2 hours

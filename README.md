@@ -19,6 +19,13 @@ The script requires bash 4.4+, curl, jq, and rsync 3.2.4+.
 
 ## Usage
 
+```
+routeviews.sh list
+routeviews.sh copy  <ribs|updates> [collector]
+routeviews.sh check <ribs|updates> [collector]
+routeviews.sh mirror [collector]
+```
+
 ### Setup
 
 `DEST_BASE` names the local directory. Set it in the environment.
@@ -31,22 +38,19 @@ export DEST_BASE=/data/routeviews
 The script never creates the directory. It exits with an error
 instead of using a missing directory.
 
-Like the archive, the directory groups dumps by collector, month,
-and category: `<collector>/bgpdata/<YYYY.MM>/RIBS/`
-and `<collector>/bgpdata/<YYYY.MM>/UPDATES/`.
+By default, `copy` and `mirror` only list the changes that rsync
+would make. To let them make the changes, set `RSYNC_OPTS`
+to an empty string:
+
+```
+export RSYNC_OPTS=""
+```
 
 ### Commands
 
-```
-routeviews.sh list
-routeviews.sh copy  <ribs|updates> [collector]
-routeviews.sh check <ribs|updates> [collector]
-routeviews.sh mirror [collector]
-```
-
 - `list` prints the collectors. It labels a collector as inactive
-  when its latest dump is more than 60 days old or when it has no dump.
-- `copy` copies the dumps in one category with rsync.
+  when its latest dump is more than 60 days old or it has no dump.
+- `copy` copies the dumps in one category using rsync.
 - `check` reports gaps in the local copy of one category.
   It exits non-zero if a past month is missing or empty. It warns,
   without failing, if the current month is missing or has
@@ -70,7 +74,7 @@ such as the temporary files of an upload in progress.
 
 ### Months
 
-By default, `copy` and `check` cover the current and previous months.
+By default, `copy` and `check` cover the previous and current months.
 These environment variables change that window:
 
 - `LOOKBACK_MONTHS` (default: 1): the oldest month, counted back
@@ -86,15 +90,13 @@ LOOKBACK_MONTHS=6 LOOKBACK_END_MONTHS=3 routeviews.sh copy ribs
 
 ### rsync Options
 
-`RSYNC_OPTS` holds extra options, such as `--dry-run`, that `copy`
+The environment variable `RSYNC_OPTS` holds extra options that `copy`
 and `mirror` pass to rsync. The script splits the value on whitespace,
 so an option cannot contain whitespace, even in quotes.
 
-For example, to preview copying `ribs`:
-
-```
-RSYNC_OPTS="--dry-run" routeviews.sh copy ribs
-```
+If `RSYNC_OPTS` is unset, it defaults to `--dry-run`. Any value,
+even an empty one, replaces the default. To preview a transfer
+with other options, include `--dry-run` among them.
 
 ### Ownership and Modes
 
@@ -104,9 +106,9 @@ Directories get mode 0755, and files get 0644.
 
 The owner and group default to the UID and primary GID of the user
 who runs the script, so the script does not need root. To choose others,
-set `DEST_UID` and `DEST_GID`. Only root can choose another owner,
-or a group that the user who runs the script is not in. For example,
-as root:
+set the environment variables `DEST_UID` and `DEST_GID`. Only root
+can choose another owner, or a group that this user is not in.
+For example, as root:
 
 ```
 DEST_UID=10940 DEST_GID=10940 routeviews.sh copy ribs
@@ -116,17 +118,17 @@ DEST_UID=10940 DEST_GID=10940 routeviews.sh copy ribs
 
 The `dev` dependency group in `pyproject.toml` lists
 [pre-commit](https://pre-commit.com/), which runs the checks
-in `.pre-commit-config.yaml`. Use [uv](https://docs.astral.sh/uv/)
-to install the group.
+in `.pre-commit-config.yaml`.
 
 `uv.lock` pins every package in the group by hash.
 `uv sync` and the [Pre-commit workflow](.github/workflows/pre-commit.yml)
-both install the group from it. The workflow fails if `uv.lock`
+install the group from it. The workflow fails if `uv.lock`
 does not match `pyproject.toml`.
 
 ### Installing the pre-commit Hook
 
-To install the `dev` group into `.venv` and then the Git hook, run:
+Use [uv](https://docs.astral.sh/uv/) to install the `dev` group
+into `.venv` and then the Git hook:
 
 ```
 uv sync
