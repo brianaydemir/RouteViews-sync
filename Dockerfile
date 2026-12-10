@@ -7,7 +7,8 @@ RUN --mount=type=bind,source=routeviews.sh,target=/mnt/context/routeviews.sh \
   set -eux
 
   dnf upgrade -y --security
-  dnf install -y jq procps rsync tmux
+  dnf install -y https://repo.osg-htc.org/osg/26-main/osg-26-main-el10-release-latest.rpm
+  dnf install -y jq pelican procps rsync tmux
   dnf clean all
   rm -rf /var/cache/dnf
 
