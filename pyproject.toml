@@ -6,6 +6,9 @@ name = "RouteViews-sync"
 version = "0.0.0"
 requires-python = ">=3.14"
 
+[project.urls]
+project = "https://github.com/brianaydemir/RouteViews-sync"
+
 [dependency-groups]
 # uv reads this table and installs the `dev` group by default.
 dev = [
