@@ -3,6 +3,7 @@ FROM almalinux:10.3@sha256:ccf217024b3d5e268cc208d1edb384a1edee6359370cf6ea1ecbc
 ARG TARGETARCH
 RUN --mount=type=bind,source=routeviews.sh,target=/mnt/context/routeviews.sh \
     --mount=type=bind,source=README.md,target=/mnt/context/README.md \
+    --mount=type=bind,source=docs/reference.md,target=/mnt/context/docs/reference.md \
     <<ENDRUN
   set -eux
 
@@ -27,6 +28,7 @@ RUN --mount=type=bind,source=routeviews.sh,target=/mnt/context/routeviews.sh \
 
   install -D -m 0755 /mnt/context/routeviews.sh /opt/routeviews-sync/routeviews.sh
   install -D -m 0644 /mnt/context/README.md /opt/routeviews-sync/README.md
+  install -D -m 0644 /mnt/context/docs/reference.md /opt/routeviews-sync/docs/reference.md
 ENDRUN
 
 ENTRYPOINT ["/usr/local/bin/tini", "--"]
