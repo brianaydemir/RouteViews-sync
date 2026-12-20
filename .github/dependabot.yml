@@ -52,3 +52,6 @@ updates:
         patterns: ["*"]
     # This strategy keeps the specifier in the form ~=X.Y.Z.
     versioning-strategy: "increase"
+    # This rule updates pre-commit and every package that it depends on.
+    allow:
+      - dependency-type: "all"
