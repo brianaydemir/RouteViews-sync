@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Copies BGP data from the RouteViews archive to a local directory
-# and checks it for gaps.
-# Requires bash 4.4+, curl, jq, and rsync 3.2.4+.
+# and checks it for missing or empty months.
+#
+# Requires bash 4.4+, curl, jq, and rsync 3.2.4+. Also requires
+# the GNU or BSD versions of date and find.
 
 set -eu
 
@@ -36,7 +38,7 @@ SOURCE_HOST="archive2.routeviews.org::routeviews"
 API_URL="https://api.routeviews.org/guest/meta/collectors"
 
 # The local directory that the copy and mirror commands write to,
-# and that the check command checks. These commands require it
+# and that the check command inspects. These commands require it
 # in the environment, because no default suits every host. The script
 # never creates it. For example:
 #   DEST_BASE=/data/routeviews routeviews.sh copy ribs
@@ -44,27 +46,30 @@ DEST_BASE="${DEST_BASE:-}"
 
 # The owner and group that the copy and mirror commands give
 # to every file and directory that they copy. They default to the UID
-# and primary GID of the current user. Only root can set another owner,
-# or a group that the current user is not in. For example, as root:
-#   DEST_UID=10940 DEST_GID=10940 routeviews.sh copy ribs
+# and primary GID of the current user. Only root can choose
+# another owner, or a group that the current user is not in.
+# For example, as root:
+#   RSYNC_OPTS="" DEST_UID=10940 DEST_GID=10940 routeviews.sh copy ribs
 DEST_UID="${DEST_UID:-$(id -u)}"
 DEST_GID="${DEST_GID:-$(id -g)}"
 
-# The window of calendar months that the copy and check commands cover,
-# counted back from month 0, the current month in UTC. By default,
-# the window holds the previous and current months.
-# LOOKBACK_MONTHS selects the oldest month, and LOOKBACK_END_MONTHS
-# selects the newest. For example, to copy 6 through 3 months ago:
-#   LOOKBACK_MONTHS=6 LOOKBACK_END_MONTHS=3 routeviews.sh copy ribs
+# The window of calendar months that the copy and check commands cover.
+# By default, it holds the previous and current months.
+# LOOKBACK_MONTHS selects the oldest month, counted back
+# from the current month in UTC. LOOKBACK_END_MONTHS selects
+# the newest month, counted the same way. For example, to copy ribs
+# from 6 through 3 months ago:
+#   RSYNC_OPTS="" LOOKBACK_MONTHS=6 LOOKBACK_END_MONTHS=3 routeviews.sh copy ribs
 LOOKBACK_MONTHS="${LOOKBACK_MONTHS:-1}"
 LOOKBACK_END_MONTHS="${LOOKBACK_END_MONTHS:-0}"
 
 # Extra options that the copy and mirror commands pass to rsync.
 # The script splits the value on whitespace, so an option cannot contain
 # whitespace, even in quotes. If RSYNC_OPTS is unset, it defaults
-# to --dry-run. Any value, even an empty one, replaces the default.
-# To preview a transfer with other options, include --dry-run
-# among them. For example, to copy files:
+# to --dry-run, so rsync only lists the changes that it would make.
+# Any value, even an empty one, replaces the default. To set
+# other options and still only list the changes, include --dry-run
+# among them. For example, to let the copy command make the changes:
 #   RSYNC_OPTS="" routeviews.sh copy ribs
 RSYNC_OPTS="${RSYNC_OPTS-"--dry-run"}"
 
@@ -140,16 +145,16 @@ date_format() {
 #   Populates four globals from the collectors that the API lists:
 #   - $collectors: sorted array of collector names
 #   - $collector_start: associative array mapping each collector name
-#     to the month of its minimum oldestDumpTime, as YYYY.MM
+#     to the month of its oldest dump, as YYYY.MM
 #   - $collector_end: associative array mapping each collector name
-#     to the month of its maximum latestDumpTime, as YYYY.MM
+#     to the month of its latest dump, as YYYY.MM
 #   - $collector_latest: associative array mapping each collector name
-#     to its maximum latestDumpTime, in seconds since the epoch
+#     to the time of its latest dump, in seconds since the epoch
 #
 #   The API lists dump times for each of a collector's data types,
 #   such as "ribs" and "updates". In this script, a collector has
 #   no dump in a data type unless both of the data type's dump times
-#   are strings of digits.
+#   are strings of digits or numbers written with digits only.
 #
 #   With a category, the associative arrays reflect only the dump times
 #   of the data type that it names. The globals then omit any collector
@@ -164,7 +169,7 @@ date_format() {
 # ----------------------------------------------------------------------
 discover_collectors() {
     local category="${1:-}"
-    local response rows name start end latest excl
+    local response rows row name start end latest excl
 
     collectors=()
     declare -gA collector_start
@@ -198,10 +203,13 @@ discover_collectors() {
             | [ if $category == "" then .value.dataTypes[]?
                 else .value.dataTypes[$category] // empty end
                 # select drops a data type unless both dump times are strings
-                # of digits. Without this test, a null or malformed dump time
-                # would make tonumber fail, and jq would exit with an error.
+                # of digits or numbers written with digits only.
+                # tostring leaves a string as it is and turns a number
+                # into its JSON text. Without this test,
+                # a null or malformed dump time would make tonumber fail,
+                # and jq would exit with an error.
                 | select([.oldestDumpTime, .latestDumpTime]
-                         | all(type == "string" and test("^[0-9]+$")))
+                         | all(tostring | test("^[0-9]+$")))
               ] as $types
             | if ($types | length) > 0 then
                 ([$types[].oldestDumpTime | tonumber] | min) as $oldest
@@ -226,7 +234,12 @@ discover_collectors() {
         exit 1
     fi
 
-    while IFS=$'\t' read -r name start end latest; do
+    while IFS= read -r row; do
+        # Tab is an IFS whitespace character, so read would skip
+        # an empty name and set name to the next field. The loop
+        # therefore takes the name from the row, up to its first tab.
+        # No field holds a raw tab, because @tsv escapes each one.
+        name="${row%%$'\t'*}"
         # Each name becomes a path component. The loop skips
         # an unsafe name, such as "..", which could escape DEST_BASE.
         if ! [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
@@ -237,6 +250,9 @@ discover_collectors() {
         for excl in "${EXCLUDED_COLLECTORS[@]}"; do
             [ "$name" = "$excl" ] && continue 2
         done
+        # Every field after the name is a month or a time, never empty,
+        # so read now splits the row exactly.
+        IFS=$'\t' read -r name start end latest <<< "$row"
         collectors+=( "$name" )
         collector_start[$name]="$start"
         collector_end[$name]="$end"
@@ -251,7 +267,7 @@ discover_collectors() {
 
 # ----------------------------------------------------------------------
 # make_month_list
-#   Populates the global $months array with the months
+#   Populates the global array $months with the months
 #   from LOOKBACK_MONTHS through LOOKBACK_END_MONTHS months ago,
 #   as YYYY.MM, oldest first. Exits non-zero if the window is invalid.
 # ----------------------------------------------------------------------
@@ -278,8 +294,8 @@ make_month_list() {
 # ----------------------------------------------------------------------
 # resolve_collectors [collector]
 #   Sets the global array $target_collectors to the collectors
-#   to operate on. With no argument, the array holds
-#   every discovered collector. With an argument, even an empty one,
+#   to act on. With no argument, sets the array
+#   to every discovered collector. With an argument, even an empty one,
 #   verifies that the name is a discovered collector and sets the array
 #   to just that name. Exits non-zero otherwise. Must run
 #   after discover_collectors.
@@ -376,23 +392,25 @@ require_dest_base() {
 
 # ----------------------------------------------------------------------
 # run_rsync <source> <dest> [option...]
-#   Syncs <source> to <dest> with fixed options, followed by RSYNC_OPTS
+#   Copies <source> to <dest> with fixed options, followed by RSYNC_OPTS
 #   and then the given options, such as filter rules.
 #
 #   The filter rules apply in order, and the first match wins.
-#   --exclude=".*" comes first, so it skips hidden files and directories
-#   at any depth, such as the temporary files of an upload in progress.
-#   Filter rules in RSYNC_OPTS come next and override the given ones.
+#   --exclude=".*" skips hidden files and directories at any depth,
+#   such as the temporary files of an upload in progress.
+#   It comes first, so no later rule can include them. Filter rules
+#   in RSYNC_OPTS come next and override the given ones.
 #
 #   -rlpt: acts as -a without -D, -g, and -o. Leaving out -D stops rsync
 #   from creating device files and special files that the server lists.
-#   --chown: sets the ownership of every file and directory that rsync
-#   syncs, even if it is already up to date.
+#   --chown: sets the owner and group of every file and directory
+#   that rsync copies, even if it is already up to date. It implies -o
+#   and -g.
 #   --chmod: with -p, replaces the server's modes. Every directory
-#   that rsync syncs gets mode 0755, and every file gets 0644,
+#   that rsync copies gets mode 0755, and every file gets 0644,
 #   even if it is already up to date.
 #   --safe-links: skips every symlink that points
-#   outside the synced tree, including every absolute symlink.
+#   outside the copied tree, including every absolute symlink.
 #   --contimeout, --timeout: limit how long rsync waits for the server.
 # ----------------------------------------------------------------------
 run_rsync() {
@@ -442,9 +460,9 @@ has_file() {
 
 # ----------------------------------------------------------------------
 # cmd_list
-#   Prints collector names, one per line. Appends the label "(inactive)"
-#   to each collector whose latest dump is older than CUTOFF_DAYS days
-#   or that has no dump.
+#   Prints the collectors, one per line. Labels a collector as inactive
+#   when its latest dump is more than CUTOFF_DAYS days old or it has
+#   no dump.
 # ----------------------------------------------------------------------
 cmd_list() {
     discover_collectors
@@ -467,9 +485,10 @@ cmd_list() {
 
 # ----------------------------------------------------------------------
 # cmd_copy <category> [collector]
-#   Copies one category, "ribs" or "updates", for each month
-#   in the window, from every discovered collector
-#   or from one named collector, with one rsync per collector.
+#   Copies the dumps in one category, "ribs" or "updates",
+#   for each month in the window, from every discovered collector
+#   or from one named collector. Runs one rsync per collector.
+#   Exits non-zero at the end if rsync fails for any collector.
 # ----------------------------------------------------------------------
 cmd_copy() {
     local category="$1"
@@ -507,13 +526,13 @@ cmd_copy() {
         echo "==> copying ${subdir} of ${collector} at $(date)"
         echo
         # The source is the collector's directory, and the filter rules
-        # select each month's subdirectory. When the server lacks
-        # a month or its subdirectory, the rules select nothing for it,
-        # and rsync succeeds.
+        # select each month's subdirectory for the category.
+        # When the server lacks a month or its subdirectory, the rules
+        # select no file for it, and rsync succeeds.
         #
-        # rsync also syncs each month directory, the bgpdata directory,
-        # and the collector's directory, and sets their ownership
-        # and modes. It creates the collector's directory if it
+        # rsync also copies each month directory, the bgpdata directory,
+        # and the collector's directory, and sets the owner, group,
+        # and mode of each. It creates the collector's directory if it
         # does not exist yet.
         if ! run_rsync \
                 "${SOURCE_HOST}/${collector}/" \
@@ -538,7 +557,8 @@ cmd_copy() {
 #   Copies the whole directory of every discovered collector,
 #   active or inactive, or of one named collector, with every month
 #   of data. Ignores LOOKBACK_MONTHS and LOOKBACK_END_MONTHS.
-#   Runs one rsync per collector.
+#   Runs one rsync per collector. Exits non-zero at the end if rsync
+#   fails for any collector.
 #
 #   With --delete in RSYNC_OPTS, rsync also deletes each local file
 #   and directory that the server lacks. It spares hidden ones,
@@ -575,12 +595,14 @@ cmd_mirror() {
 
 # ----------------------------------------------------------------------
 # cmd_check <category> [collector]
-#   Reports gaps in the local copy of one category, "ribs" or "updates",
+#   Inspects the local copy of one category, "ribs" or "updates",
 #   for each month in the window, from every discovered collector
 #   or from one named collector. Exits non-zero if a past month
 #   is missing or empty. Warns, without failing, if the current month
 #   is missing or has no recent file. A file is recent if it is newer
 #   than 24 hours before the collector's latest dump in the category.
+#   Does not look for individual missing dumps, so a past month passes
+#   if it holds at least one file.
 # ----------------------------------------------------------------------
 cmd_check() {
     local category="$1"
@@ -629,8 +651,8 @@ cmd_check() {
                 fi
             else
                 # Past month: cmd_check reports an error if the directory
-                # is missing or has no file, which suggests that copying
-                # the month never finished or that the server lacks the month.
+                # is missing or has no file, which suggests that the month
+                # was never copied or that the server lacks the month.
                 if [ ! -d "$dest_dir" ]; then
                     printf 'ERROR\t%s\tdirectory missing\n' "$rel_path"
                     errors=$(( errors + 1 ))
@@ -657,7 +679,7 @@ usage() {
 Usage:
   routeviews.sh list                              List collectors, labeling inactive ones
   routeviews.sh copy  <ribs|updates> [collector]  Copy one category
-  routeviews.sh check <ribs|updates> [collector]  Report gaps in the local copy of one category
+  routeviews.sh check <ribs|updates> [collector]  Inspect the local copy of one category
   routeviews.sh mirror [collector]                Copy whole collector directories
 
 The copy and check commands require a category:
